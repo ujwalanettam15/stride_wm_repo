@@ -55,6 +55,13 @@ Full results in "Failure and error analysis" and
 Each run's code is the commit that added its folder (`git log -- <folder>`); A100 logs in
 `results_a100/run_logs/` start with the commit they ran.
 
+The laptop run's 18 checkpoints are in `results_mac/checkpoints/` (1.5 GB; copy them to `runs/` to rerun its
+scripts), its small cache files (`cost.pt`, `meta.npz`, phase thresholds, encoder settings) in
+`results_mac/cache/`, and its logs in `results_mac/run_logs/`. Its episodes and latents
+(`data/cube_single.h5`, `data/cache/z.npy`, 10 GB) were deleted to free disk space; `scripts/collect.py` and
+`scripts/encode.py --device cpu` rebuild them from seed 0 in ~30 min (exact commands in
+`results_mac/run_logs/run_mac_250.sh`).
+
 ## Running on one A100 (HPC, ~40 GPU-hours)
 
 `run_a100.sh` is ordered by what the progress-update feedback asked for: experiments that can confirm or
@@ -114,7 +121,8 @@ python -c "from transformers import AutoModel; AutoModel.from_pretrained('facebo
 ```
 
 Recommended: copy the laptop's episodes and 8×8 latents so both runs use identical frames (the port check
-is then exact, and collection is skipped). From the laptop, in `stride-wm/`:
+is then exact, and collection is skipped). No longer possible: the laptop's copy was deleted after the A100
+runs, so collect on the cluster instead. It was, from the laptop, in `stride-wm/`:
 
 ```bash
 rsync -avP data/cube_single.h5 data/cache <user>@<hpc-host>:<path>/stride_wm_repo/stride-wm/data/

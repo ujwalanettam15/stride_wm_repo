@@ -28,3 +28,8 @@ logs/
 *.npy
 *.npz
 *.pt
+
+# Laptop run artifacts kept in git (data/ itself was deleted; see README "Results history")
+!results_mac/checkpoints/*.pt
+!results_mac/cache/*.pt
+!results_mac/cache/*.npz
