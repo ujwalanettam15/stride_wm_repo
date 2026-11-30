@@ -113,7 +113,7 @@ probe cube + EE 0.46 cube / 0.89 EE.
 **Steps on the cluster**
 
 ```bash
-git clone -b fix/mps-encoder-torch-pin https://github.com/ujwalanettam15/stride_wm_repo.git   # existing clone: git pull
+git clone https://github.com/ujwalanettam15/stride_wm_repo.git          # existing clone: git pull
 cd stride_wm_repo/stride-wm
 python3.12 -m venv .venv && source .venv/bin/activate              # or your cluster's conda/module setup
 pip install -r requirements.txt                                     # Linux torch 2.7.1 wheels are CUDA 12.6 builds
@@ -409,7 +409,7 @@ Adds section 4: the rank correlation between the latent-MSE planning cost and th
 distance to the goal. If the cube correlation is much lower than the end-effector one, the cost mostly
 rewards moving the arm, which would explain planning failing for every stride.
 
-### Step 8 — Ablations (written, not yet run)
+### Step 8 — Ablations (A1–A4; run on A100 in `results_a100/` and `results_a100_2/`)
 
 Needs Step 5 first (the script checks and refuses to start otherwise).
 
@@ -477,7 +477,7 @@ budget). The commands are in "Other run configurations" below.
 | `scripts/report.py` | markdown tables + figures → `results/` (headline tables use default-setting models only; ablations, controls and planning intervals have their own tables) |
 | `scripts/analyze_failures.py` | failure analysis from saved outputs (no model, no simulator): where models lose to copy-last, error per call, seed divergence, planning success by start distance vs a random-action null, and whether the planning cost tracks the cube (`--cache`) |
 | `stride/cost.py`, `stride/stats.py` | CEM goal cost (candidate clipping, goal-depth indexing); episode-clustered s.e. and Wilson intervals |
-| `run_ablations.sh` | the ablation set (A1-A4), written but **not yet run** |
+| `run_ablations.sh` | standalone prelim-scale runner for ablations A1–A4 (A100 ablations ran via `run_a100.sh` and `run_a100_2.sh`) |
 | `tests/test_model.py` | shuffling the actions inside a chunk must change the prediction (both archs, k = 2, 4, 5, 8); rollout = repeated k-steps |
 
 ## Other run configurations (CPU pilot, full-scale GPU, Mac timing)
@@ -536,17 +536,17 @@ Seconds per step × 20,000 ≈ time per model; the grid is 18 models. Then `bash
 - **Data.** Generated with the same swm env + expert policy family as swm's `cube_single_expert`; `encode.py` also reads swm-format `.h5` files whose columns use `_` instead of `/`.
 - **Pilot-only reductions** (2 CPU cores, no GPU): faster software rendering (`--fast-render`: 1024 shadow map, no MSAA), 16×16 patch grid average-pooled to 4×4, predictor depth 3 / 6 heads / MLP 1024 (4.9M params vs 22M), 5k steps, 1-2 seeds, CEM 64 × 5, near goals only. Pilot numbers show the pipeline works end to end; they are not the study's conclusions.
 
-## Status (what is done, at what scale)
+## Status (final, A100 runs complete)
 
-| item | status | scale / caveat |
+| item | status | scale / result (`results_a100_3/`) |
 |---|---|---|
-| E1 open-loop accuracy by stride × depth × phase | **done** (pilot and prelim) | 120 episodes (20 held out), 5k steps, small predictor (5M params), 2 seeds; GPU scale not run |
-| E4 chunk encoder vs DINO-WM conditioning (k=5) | **done**, null result | confounded by embedding width (64 vs 10); control written (A2), not run |
-| E2 planning success | **run, inconclusive** | 5 pairs, seed 0, CEM 100×10; pre-fix planner (see below); all successes on the two easiest pairs |
-| E3 cost per plan | **done** | scales as H/k, as designed |
-| Ablations A1-A4 | **code written, not run** | `run_ablations.sh` |
-| E5 adaptive stride | not started | only after E1-E4, per the proposal |
-| Already-completed ablations to report | 4×4 vs 8×8 patch grid; chunk vs DINO-WM conditioning; stride sweep k ∈ {1,2,4,5,8} | |
+| E1 open-loop accuracy by stride × depth × phase | **done** | 250 episodes (50 held out), 8×8 patches, 22M predictor, 20k steps, 3 seeds; coarser stride wins at every depth and phase (k=8: 0.244 MSE / 3.46 cm vs k=1: 0.486 / 6.52 cm at 40 steps) |
+| E4 chunk encoder vs DINO-WM conditioning (k=5) | **done**, null result | 3 seeds, width-controlled (A2): 0.315 vs 0.316 MSE at 40 steps; width variants all within seed spread |
+| E2 planning success | **done**, null across strides | 30 pairs × 3 seeds (90 tries/stride) with refit probe cost: 7–11% vs 3% random; simulator oracle solves 23/30 with true cube distance, 2/10 with old costs, 4/10 (8/20) with refit probe cost |
+| E3 cost per plan | **done** | scales as H/k as designed: 400 calls / 2.03 s (k=1) down to 50 calls / 0.26 s (k=8) at d=40 on A100 |
+| Ablations A1–A4 + cost investigation | **done** | equal-span chained training (A1, 3 seeds), width swap (A2, 3 seeds), residual prediction (A3), action swap + 8×8 probe (A4), cost check, simulator oracle, off-expert probe refit |
+| E5 adaptive stride (stretch) | not run | pre-registered rule required H2 and H3 to hold first; neither did |
+| Full 16×16 scale-up | optional / future work | scripts ready (`run_a100.sh` optional stages); see Section 11 of `report/final_report.pdf` |
 
 ## Failure and error analysis (from the existing prelim / pilot outputs)
 
@@ -589,7 +589,7 @@ DINO-WM predictor, swm's CEM and the fairness rules are unchanged. Changed:
 | Chained-step training loss `--unroll` | `train.py` | #3 | **off**; ablation A1 |
 | `--dinowm-emb` | `model.py`, `train.py` | E4 confound (64-d vs 10-d) | **off**; ablation A2 |
 
-## Ablations (A1-A4; code written, not run — `run_ablations.sh`)
+## Ablations (A1–A4; run on A100 — results in `results_a100/` and `results_a100_2/`)
 
 - **A1 stride vs compounding:** train each stride on the same SPAN-step chain (`--unroll SPAN/k`). If k=1 catches up, the E1 stride effect is mostly fewer recursive calls.
 - **A2 conditioning:** DINO-WM with a 64-d embedding, chunk with a 10-d one, chunk width 32/128 at k=8. Decides whether the E4 null is real or hides a width effect.
@@ -747,9 +747,11 @@ than 4×4, so the same models score higher here by construction; read the orderi
 
 
 
-## Next (GPU)
+## Historical note: GPU plan written after the prelim
 
-0. Before any GPU time: run `bash run_ablations.sh` at prelim scale (A1-A4), then `python scripts/analyze_failures.py --cache data/cache`. If A3 fixes the Reach-phase drift and the cost-validity check shows the cost tracks the cube, adopt residual prediction for all headline models and rerun E1/E2; otherwise keep the default and report the ablation as a negative result.
-1. Encode at full resolution (`--pool 1`) on the LeWM cube data or ~1000 collected episodes; train with the DINO-WM-sized defaults for longer (validation loss was still falling at 5k steps), 3 seeds each.
-2. E1 at H = 80; E2 with swm's CEM budget (300 × 30) at H = 40 and 80, near / mid / far = 25 / 50 / 100 steps. k=1 planning dominates the cost (1,200 model calls per replan at H = 40), so size the pair count to the GPU budget.
-3. Open checks: does the H3 null hold at 16×16 patches; E4 with 3 seeds; action-embedding bottleneck (`--emb-dim` 32 / 64 / 128 at k=8); then E5 (adaptive stride) only after E1-E4.
+The A100 runs above (`results_a100/`, `results_a100_2/`, `results_a100_3/`) completed steps 0 and 3 below at 8×8 patches and 250 episodes (see the top of this README and `report/final_report.pdf` for the final results and future directions). Remaining scale-up items (16×16 patches, full OGBench dataset, full CEM budget, training world models on off-expert data) are left as future work.
+
+0. ~~Before any GPU time: run `bash run_ablations.sh` at prelim scale (A1-A4), then `python scripts/analyze_failures.py --cache data/cache`.~~ *(Completed on A100 in `results_a100/` and `results_a100_2/`: residual prediction hurt everywhere; cost check showed latent MSE tracks the arm; refit probe helped oracle planning but not the learned models.)*
+1. Encode at full resolution (`--pool 1`) on the LeWM cube data or ~1000 collected episodes; train with the DINO-WM-sized defaults for longer, 3 seeds each.
+2. E1 at H = 80; E2 with swm's CEM budget (300 × 30) at H = 40 and 80, near / mid / far = 25 / 50 / 100 steps.
+3. Open checks: does the H3 null hold at 16×16 patches; train world models on off-expert data and revisit E2 / E5 once planning works.

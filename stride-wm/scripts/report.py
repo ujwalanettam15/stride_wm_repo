@@ -234,11 +234,17 @@ if Path(args.plan).exists():
         mn = gg.min_dist_cm if 'min_dist_cm' in gg else gg.final_dist_cm
         md.append(f'| {lab} | {gg.start_dist_cm.mean():.1f} | {gg.final_dist_cm.mean():.1f} | {mn.mean():.1f} | '
                   f'{gg.progress.mean():+.1f} | {(gg.start_dist_cm - mn).mean():+.1f} | {len(gg)} |\n')
-    md.append('\n## E3 · cost per plan (same CEM budget, horizon and replanning for all)\n')
+    e3 = pl[~pl.arch.isin(['replay', 'random'])]
+    h_col = 'horizon' if 'horizon' in e3 else 'offset'
+    h_ref = int(e3[h_col].max()) if len(e3) else None
+    if h_ref is not None:
+        e3 = e3[e3[h_col] == h_ref]
+    h_note = f', horizon {h_ref}' if h_ref is not None else ''
+    md.append(f'\n## E3 · cost per plan (same CEM budget, horizon and replanning for all{h_note})\n')
     md.append('For the simulator planner, calls = simulator steps per candidate path.\n\n'
               if (pl.arch == 'oracle').any() else '')
     md.append('| model | model calls / plan | sec / plan |\n|---|---|---|\n')
-    for lab, gg in pl[~pl.arch.isin(['replay', 'random'])].groupby('label', sort=False):
+    for lab, gg in e3.groupby('label', sort=False):
         md.append(f'| {lab} | {int(gg.calls_per_solve.iloc[0])} | {gg.solve_sec.mean():.2f} |\n')
 
 (out / 'summary.md').write_text(''.join(md))
