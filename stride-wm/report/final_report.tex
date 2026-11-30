@@ -1,0 +1,371 @@
+\documentclass{article}
+% Use the official NeurIPS style file (e.g., neurips_2025.sty or neurips_2026.sty) with [preprint]
+\usepackage[preprint]{neurips_2025}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+
+\title{Prediction Stride in Latent World Models}
+
+\author{
+  Ujwala Nettam \quad Sridatta Grandhi \quad Satvik Boppudi \\
+  New York University \\
+  \texttt{github.com/ujwalanettam15/stride\_wm\_repo}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Latent world models such as DINO-WM predict a fixed number of environment steps per forward pass, and a planner chains those predictions to reach distant goals. We asked whether this prediction stride matters, both for open-loop prediction accuracy and for model-predictive planning, on simulated single-cube pick-and-place. Holding architecture, data, and optimization fixed, we trained DINO-WM-style predictors on frozen DINOv2 patch features at strides $k \in \{1, 2, 4, 5, 8\}$, alongside the original DINO-WM baseline at $k = 5$, across three seeds each. Coarser strides predicted more accurately at every shared rollout depth: 40 steps ahead, $k = 8$ cut latent MSE in half relative to $k = 1$ (0.244 vs.\ 0.486) and reduced probe-decoded cube error from 6.52~cm to 3.46~cm, including in the grasp and place phases where we expected fine strides to hold an edge. An error-propagation decomposition and an equal-span chained-training ablation show that this advantage comes mainly from chaining fewer autoregressive calls rather than learning sharper single-call dynamics. Planning told a different story: no stride performed clearly better than random actions (7--11\% success vs.\ 3\%). We spent the second half of the project isolating why. Replacing the learned model with the simulator itself while keeping the planner unchanged solved 77\% of tasks (23/30) under true cube distance, ruling out the search budget and horizon. Scoring those same perfect rollouts with our learned visual costs dropped success from 7/10 to 2/10, identifying the cost as the first bottleneck. Refitting the cube probe on 18,000 off-expert frames cut off-expert error from 3.70~cm to 1.82~cm and doubled oracle-model success to 4/10 (8/20), yet the learned world models stayed flat (32/360 vs.\ 30/360). Stride strongly governs rollout error and compute ($k = 8$ needs $8\times$ fewer model calls), but planning in our setting is limited first by cost sensitivity under off-expert actions and then by how expert-trained predictors handle the action sequences a planner tries.
+\end{abstract}
+
+\section{Problem Statement and Motivation}
+
+\subsection{Problem and Guiding Question}
+A latent world model learns how an encoded representation of a scene evolves under an agent's actions, allowing a planner to search for an action sequence whose predicted latent lands close to a goal image's latent. Each forward pass jumps across a fixed number of environment steps, which we call the prediction stride $k$: a stride-$k$ model takes the current latent $z_t$ and the intervening actions $a_t, \dots, a_{t+k-1}$ and predicts $z_{t+k}$. DINO-WM, for instance, uses $k = 5$~\cite{zhou2025dinowm}. Reaching a 40-step horizon requires 40 chained calls at $k = 1$ (feeding each prediction back as the next input), versus five calls at $k = 8$. Because autoregressive errors compound with every call, long horizons naturally favor coarse strides. Yet a coarse model never observes intermediate states between endpoints, and in robotic manipulation those intermediate transitions (fingers closing on the cube, releasing it onto the table) are precisely where contact dynamics decide task success.
+
+Our guiding question was: \emph{how does prediction stride affect open-loop latent accuracy and closed-loop planning success on simulated cube manipulation, and does the best stride depend on goal distance and task phase?}
+
+\subsection{Why Prediction Stride Matters}
+In most latent planning papers, stride is chosen once as an unexamined hyperparameter and never revisited. Yet $k$ simultaneously controls three coupled properties: how severely error compounds over a rollout, how much compute each planning step consumes (model calls scale as $H/k$ for horizon $H$), and how finely the predictor resolves physical motion. If coarse strides quietly discard the contact detail required for grasping, practitioners need to know where that trade-off breaks; if they do not, larger strides offer a nearly free speedup. We found no controlled test in the latent world model literature that holds architecture fixed and measures stride across both task phases and downstream control.
+
+\subsection{Pre-Registered Hypotheses and Summary of Outcomes}
+Before training any model, we wrote down four hypotheses and explicit decision rules for how outcomes would guide our next steps:
+\begin{enumerate}
+  \item \textbf{H1:} No single stride dominates across the entire task; an intermediate stride yields the best overall trade-off.
+  \item \textbf{H2:} A coarse stride ($k = 8$) achieves higher planning success on distant goals because it chains fewer recursive calls.
+  \item \textbf{H3:} A fine stride ($k = 1$) achieves lower prediction error during grasp and place, the brief contact transitions skipped by coarse strides.
+  \item \textbf{H4 (stretch):} Switching stride dynamically by task phase outperforms any fixed stride at equal horizon and planning budget.
+\end{enumerate}
+
+\textbf{What happened.} H1 was not supported: prediction error fell monotonically all the way to $k = 8$. H3 was not supported at our data scale: $k = 8$ beat $k = 1$ even on grasp and place frames. H2 could not be meaningfully tested because no learned stride outperformed random actions by a useful margin, and following our pre-registered gate we did not run the H4 stretch planner. Instead, our proposal's fallback rule (to investigate the planning cost and planner pipeline whenever prediction error and planning success diverge) shaped the second half of this study (Section~\ref{sec:investigation}) and produced its most useful findings.
+
+\section{Related Work}
+\textbf{World models and latent planning.} Ha and Schmidhuber~\cite{ha2018world} popularized learning compact environment dynamics and acting inside them. PlaNet~\cite{hafner2019planet} learned pixel-to-latent dynamics and planned via the cross-entropy method (CEM)~\cite{rubinstein1999cem}, while TD-MPC~\cite{hansen2022tdmpc} paired a latent dynamics model with a learned value function for model-predictive control (MPC). DINO-WM~\cite{zhou2025dinowm}, our base architecture, showed that a Vision Transformer trained on frozen DINOv2~\cite{oquab2024dinov2} patch tokens enables zero-shot CEM planning without rewards or pixel decoders. LeWorldModel (LeWM)~\cite{maes2026lewm} trains a joint-embedding predictive architecture (JEPA)~\cite{assran2023ijepa} end-to-end on OGBench single-cube manipulation~\cite{park2025ogbench}, observing that long-horizon predictions preserve gross cube displacement while losing fine orientation, a distinction we measure directly by task phase. We build on \texttt{stable-worldmodel}~\cite{maes2026swm}, which provides reference implementations of DINO-WM, the OGBench cube environment, its scripted expert, and the CEM solver. LeCun's hierarchical JEPA vision~\cite{lecun2022path} motivates modeling dynamics across multiple time scales; sweeping fixed strides is a clean baseline step toward that idea.
+
+\textbf{Compounding error and multi-step prediction.} Autoregressive one-step models feed their own mistakes back as inputs. One remedy trains predictors on their own rolled-out outputs~\cite{talvitie2014model,venkatraman2015improving}; another predicts multiple steps directly so fewer calls are chained~\cite{asadi2019combating,lambert2021learning}. Our stride sweep tests the second strategy, and our equal-span ablation (A1) borrows the first to separate compounding from dynamics quality.
+
+\textbf{Temporal abstraction and action chunking.} Options~\cite{sutton1999between} formalized temporally extended actions in RL, and ACT~\cite{zhao2023act} showed that predicting multi-step action chunks cuts compounding error in imitation learning. We apply chunking on the dynamics side instead, encoding $k$ raw actions with a small transformer for a single forward jump.
+
+\textbf{Objective mismatch in model-based control.} Lambert et al.~\cite{lambert2020objective} showed that lower dynamics prediction loss does not automatically translate into better control. Our planning results are a concrete instance of this mismatch; our diagnostic contribution is placing the simulator itself inside the exact same CEM loop to cleanly separate cost failures from learned-model failures. Across prior work, prediction stride stays fixed rather than systematically tested against task phase and control.
+
+\section{System Design and Scope}
+
+\subsection{Environment and Dataset}
+We used \texttt{stable-worldmodel}'s single-cube pick-and-place task (the OGBench cube family~\cite{park2025ogbench}) and its scripted noisy-Markov expert. We generated 250 expert episodes (200 for training and 50 held out for evaluation), each 201 frames at 20~Hz, for 50,250 frames in total. Although our proposal originally targeted the larger OGBench dataset used by LeWM, disk and compute limits led us to generate a matched dataset from the same environment and expert family. Simulator ground-truth state (cube position and yaw, end-effector position and yaw, gripper width) is stored strictly for phase labeling and offline probe evaluation, never fed as input to the world models.
+
+\subsection{Model Architecture}
+Figure~\ref{fig:system} outlines the pipeline. Each $224 \times 224$ camera frame $o_t$ is encoded by a frozen DINOv2 ViT-S/14 into a $16 \times 16$ grid of 384-dimensional patch tokens, which we average-pool to $8 \times 8$ (64 tokens) to fit our compute budget. A stride-$k$ predictor takes $z_t$ and actions $a_t, \dots, a_{t+k-1}$ (each 5-D) and outputs $\hat{z}_{t+k}$. Our conditioning module encodes the $k$ actions with a two-layer transformer using learned positional embeddings into a single 64-D vector concatenated to every patch token, the exact slot where DINO-WM inserts its action embedding. The predictor backbone is DINO-WM's causal ViT (6 layers, 16 heads, 22.2M parameters), left unchanged. Our baseline is the original DINO-WM at $k = 5$ with its native action conditioning (five flattened actions projected linearly to 10-D; 19.4M parameters); comparing it directly against our $k = 5$ chunk model isolates the chunk encoder (Experiment E4).
+
+Two deliberate constraints apply across every model, including the baseline: history length is fixed to one frame (stock DINO-WM uses three) so every model strictly matches our definition of stride, and proprioception is omitted from the latent so that planning costs remain purely visual.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_system_overview.png}
+  \caption{End-to-end system overview. Only the stride $k$ and action conditioning vary across models. During planning, CEM always optimizes all $H = 40$ raw actions; the stride solely dictates how those actions are grouped into chunks for forward calls.}
+  \label{fig:system}
+\end{figure}
+
+\subsection{Training and Planning Configuration}
+\textbf{Training.} Every headline model is trained on single $k$-step transitions by minimizing MSE between its predicted latent and the frozen encoder's target latent at $t + k$. All models share the same training split, 20,000 optimization steps, batch size 32, AdamW at learning rate $5 \times 10^{-4}$, and gradient norm clipping at 1.0 (matching DINO-WM). Five strides plus the DINO-WM baseline across three random seeds give 18 headline checkpoints.
+
+\textbf{Planning.} We use \texttt{stable-worldmodel}'s CEM planner on start/goal frame pairs separated by $d$ steps in the same held-out expert episode, filtered so the cube must move more than 8~cm. CEM always optimizes all $H = 40$ raw actions regardless of stride (a stride-$k$ model simply groups them into $40/k$ chunks), so coarser strides do not get an easier search space. Each planning step draws 100 candidate sequences, keeps the top 10 elites, refits its Gaussian distribution, and repeats for 10 iterations (one-third of \texttt{stable-worldmodel}'s $300 \times 30$ default for compute reasons, later tested in Section~\ref{sec:oracle}). The agent executes the first 8 actions, replans, and receives $2d$ total environment steps; an episode succeeds if the cube finishes within 4~cm of its goal position. The default cost is latent MSE at depth $d$; alternative probe-based costs are detailed in Section~\ref{sec:investigation}.
+
+\subsection{Scope, Compute Progression, and Reproducibility}
+Table~\ref{tab:scope} summarizes our proposed scope alongside what we executed and added during the study. For most of the semester we lacked GPU access, so our CPU pilot, preliminary run, and first full 18-model sweep ($\sim$26 hours) ran on one Apple M1 Pro laptop (16~GB RAM). Once NYU A100 access opened, we moved to the cluster and ran three targeted rounds, each designed from the previous round's results: Round~1 (14.8~h) verified the port against laptop validation losses (matching within 2--5\%), ran the equal-span ablation, cost check, and initial planning; Round~2 ran planning diagnostics and the simulator oracle; Round~3 (110~min) collected off-expert frames, refit the probe, and replanned across all seeds. All results below come from the A100 runs unless noted otherwise, and every run lives in its own commit-logged folder in the repository.
+
+\begin{table}[t]
+  \centering
+  \caption{Proposal scope versus delivered work and unplanned diagnostic additions.}
+  \label{tab:scope}
+  \small
+  \begin{tabular}{@{}p{0.17\linewidth}p{0.39\linewidth}p{0.39\linewidth}@{}}
+    \toprule
+    \textbf{Level} & \textbf{Original Proposal} & \textbf{Delivered Status} \\
+    \midrule
+    Core / MVP & DINO-WM $k=5$ baseline and chunk models ($k=1,4,5,8$); E1--E4 by phase and distance & Completed, 3 seeds each (18 headline models including $k=2$) \\
+    Additional & $k=2$ stride, if compute permitted & Completed, 3 seeds \\
+    Stretch (E5) & Adaptive planner switching $k=1$ and $k=8$ by task phase (H4) & Not run: pre-registered gate required H2 and H3 to hold first; neither did \\
+    Added in study & Not originally planned & Ablations A1--A4, offline cost check, 3 alternative costs, simulator-as-model oracle, and off-expert MLP probe refit (Sections~5--6) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Evaluation Pipeline}
+We locked evaluation code, phase thresholds, and random seeds before training any model.
+\begin{itemize}
+  \item \textbf{Evaluation sets:} Open-loop accuracy is measured on rollouts from 2,013 start frames across the 50 held-out episodes using recorded expert actions up to 40 steps ahead. Planning uses 30 deterministic start/goal pairs at $d = 40$ steps (plus $d = 16$ and $24$ in a horizon check), so every planner sees identical tasks.
+  \item \textbf{Task phases:} A rule-based script labels every frame as Reach, Grasp, Transport, Place, or Other from ground-truth state, using thresholds calibrated once on training episodes. Because grasp and release last 1--2 frames at 20~Hz, contact frames are rare (40 Grasp and 33 Place frames at depth~8, vs.\ 1,472 Reach and 686 Transport). Every per-phase metric carries its exact frame count.
+  \item \textbf{Quantitative metrics:} We track latent MSE and decode physical errors via a frozen ridge-regression linear probe~\cite{alain2017understanding} fit on training true latents (cube position/yaw, end-effector position/yaw, gripper width). The probe's error on true held-out latents (2.37~cm cube, 1.03~cm end-effector, $5.3^\circ$ cube yaw) sets a measurement floor. Planning tracks success rate with 95\% Wilson intervals~\cite{wilson1927probable} and progress (reduction in cube-to-goal distance, cm); compute tracks model calls and wall-clock seconds per plan.
+  \item \textbf{Baselines and controls:} Copying the last frame (\texttt{copy-last}) needs no model and is exact while objects sit still, exposing spurious model drift. DINO-WM $k = 5$ tests our chunk encoder. In planning, random actions give the chance floor, expert replay checks resets and success logic, and our simulator-oracle planner separates model error from cost error.
+  \item \textbf{Fairness and statistics:} Strides are compared strictly at shared rollout depths (multiples of 8 for $k \in \{1,2,4,8\}$; multiples of 5 for $k = 5$ vs.\ baseline; depth~40 for all). Multi-seed open-loop numbers report $\pm 1$~s.d.\ over 3 training seeds; single-seed runs use episode-clustered standard errors (fixing an early bug where overlapping windows understated variance).
+  \item \textbf{Ablations and diagnostic checks:} A1 trains all strides under a shared 16-step chained loss; A2 varies action-embedding width; A3 predicts latent residuals ($\Delta z$); A4 swaps actions across rollouts and probes the full $8 \times 8$ grid. Offline cost checks compute Spearman rank correlation ($\rho$) against true goal distance on true latents without any world model; a failure-analysis script recomputes Section~\ref{sec:errors} directly from saved logs.
+\end{itemize}
+
+\section{Experiments and Results}
+
+\subsection{E1 and E3: Open-Loop Accuracy and Planning Compute}
+Open-loop error falls monotonically with stride at every shared depth (Table~\ref{tab:openloop}, Figure~\ref{fig:depth}). At 40 steps, $k = 8$ cuts latent MSE in half relative to $k = 1$ (0.244 vs.\ 0.486), drops cube error from 6.52~cm to 3.46~cm (1.1~cm above the 2.37~cm probe floor), and cuts end-effector error from 5.53~cm to 2.85~cm. Error never bends back up between $k = 1$ and $k = 8$, and $k = 4$ and $k = 5$ overlap, leaving \textbf{H1 unsupported} over the tested range. One physical dimension breaks down across all strides: cube yaw error reaches $16.2^\circ$--$21.3^\circ$, worse than copying the initial frame ($8.7^\circ$ vs.\ $5.3^\circ$ floor). Positions survive 40-step rollouts while object orientation washes out, matching LeWM~\cite{maes2026lewm}. Swapping actions across rollouts raises MSE 2.7--7.4$\times$, confirming that all models use their actions. Compute scales directly with $H/k$: at identical CEM budget, $k = 8$ needs 50 calls and 0.26~s per plan on one A100, versus 400 calls and 2.03~s at $k = 1$.
+
+\begin{table}[t]
+  \centering
+  \caption{Open-loop accuracy 40 steps ahead and planning compute (A100, 3 seeds, $\pm$ s.d.\ over seeds). Seconds per plan are measured uncontested at horizon $H = 40$ with latent MSE cost on one A100.}
+  \label{tab:openloop}
+  \small
+  \begin{tabular}{@{}lrrrrrrr@{}}
+    \toprule
+    \textbf{Model} & \textbf{Calls} & \textbf{Latent MSE} & \textbf{Cube (cm)} & \textbf{EE (cm)} & \textbf{Yaw ($^\circ$)} & \textbf{Calls/plan} & \textbf{Sec/plan} \\
+    \midrule
+    Ours, $k = 1$ & 40 & $0.486 \pm 0.068$ & $6.52 \pm 1.07$ & $5.53 \pm 0.57$ & 21.3 & 400 & 2.03 \\
+    Ours, $k = 2$ & 20 & $0.364 \pm 0.024$ & $4.55 \pm 0.22$ & $4.44 \pm 0.26$ & 20.0 & 200 & 1.02 \\
+    Ours, $k = 4$ & 10 & $0.316 \pm 0.040$ & $4.12 \pm 0.21$ & $3.81 \pm 0.56$ & 17.6 & 100 & 0.51 \\
+    Ours, $k = 5$ & 8  & $0.315 \pm 0.046$ & $3.92 \pm 0.25$ & $3.69 \pm 0.82$ & 17.8 & 80  & 0.41 \\
+    \textbf{Ours, $k = 8$} & \textbf{5} & $\mathbf{0.244 \pm 0.028}$ & $\mathbf{3.46 \pm 0.05}$ & $\mathbf{2.85 \pm 0.48}$ & \textbf{16.2} & \textbf{50} & \textbf{0.26} \\
+    \midrule
+    DINO-WM, $k = 5$ (base) & 8 & $0.316 \pm 0.058$ & $4.08 \pm 0.45$ & $3.94 \pm 1.34$ & 18.0 & 80 & 0.58 \\
+    Copy last frame & 0 & 1.491 & 7.48 & 23.84 & 8.7 & -- & -- \\
+    Probe floor (true latents) & -- & -- & 2.37 & 1.03 & 5.3 & -- & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_e1_depth.png}
+  \caption{\emph{Left:} open-loop latent MSE vs.\ rollout depth (thick: 3-seed means; thin: individual seeds). \emph{Middle:} identical rollouts plotted against recursive model calls, where strides nearly collapse onto one curve. \emph{Right:} our chunk encoder overlaps DINO-WM's native conditioning at $k = 5$ (E4).}
+  \label{fig:depth}
+\end{figure}
+
+\subsection{Why Coarse Strides Win: Error Accumulation vs.\ Single-Step Quality}
+Re-plotting rollout error against recursive calls rather than environment steps (Figure~\ref{fig:depth}, middle) exposes the mechanism: all strides align along roughly the same curve, with $k = 1$ simply pushed far out to the right. Because default models train on single transitions, $k = 1$ never sees its own imperfect predictions during training yet chains 40 of them at test time. We verified this two ways (Figure~\ref{fig:compounding}).
+
+First, we split 40-step MSE into the \emph{fresh error} of the last call (given the ground-truth previous latent) and the \emph{carried-in error} inherited from prior calls. Fresh error per call actually \emph{rises} with stride, from 0.118 at $k = 1$ to 0.153 at $k = 8$, while carried-in error drops from 0.365 to 0.091. At depth~40, 76\% of $k = 1$'s error is inherited versus 37\% for $k = 8$. Per call, coarse models are slightly worse predictors; they win by making fewer calls. Second, ablation A1 trains every stride on the same 16-step chained loss ($k = 1$ unrolled $16\times$, $k = 2$ unrolled $8\times$, $k = 4$ unrolled $4\times$, $k = 8$ unrolled $2\times$). Equal-span training cuts $k = 1$'s 40-step MSE from 0.486 to 0.327 and halves the cross-stride spread ($0.242 \rightarrow 0.106$), yet $k = 8$ stays best (0.221). Training on own outputs helps fine models tolerate drift, but chaining 40 calls still costs more than chaining five.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\linewidth]{fig_compounding.png}
+  \caption{(a) Latent MSE for default single-transition training (solid) vs.\ equal-span 16-step chained training (dashed, A1). (b) 40-step error split into fresh single-call error (gray) and error carried in from earlier calls (blue).}
+  \label{fig:compounding}
+\end{figure}
+
+\subsection{Contact Phases (H3)}
+Contrary to H3, fine strides did not win where contact occurs. Eight steps ahead, $k = 8$ achieved lower cube error than $k = 1$ in every phase, including Grasp (1.88 vs.\ 2.69~cm) and Place (2.04 vs.\ 3.11~cm), with the same ordering in latent MSE (Grasp 0.136 vs.\ 0.181; Place 0.151 vs.\ 0.202; Table~\ref{tab:phase}). This ordering repeated across all three compute rounds and both patch grids ($4 \times 4$ in the pilot, $8 \times 8$ afterward). With only 40 Grasp and 33 Place frames at depth~8, we report this as a consistent trend rather than a settled result, but \textbf{H3 is not supported} at our scale. During Reach (where the cube stays still), $k = 1$ (3.75~cm) and $k = 2$ (2.99~cm) also lose to copying the last frame (2.67~cm), confirming that fine rollouts add drift to static scene content.
+
+\begin{table}[t]
+  \centering
+  \caption{Probe-decoded cube position error (cm) eight steps ahead by phase of the predicted frame (3 seeds, $\pm$ s.d.), with exact held-out frame counts per phase.}
+  \label{tab:phase}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{Model} & \textbf{Reach (1,472)} & \textbf{Grasp (40)} & \textbf{Transport (686)} & \textbf{Place (33)} \\
+    \midrule
+    Ours, $k = 1$ & $3.75 \pm 0.41$ & $2.69 \pm 0.59$ & $4.40 \pm 0.37$ & $3.11 \pm 0.69$ \\
+    Ours, $k = 2$ & $2.99 \pm 0.09$ & $2.33 \pm 0.29$ & $3.39 \pm 0.26$ & $2.56 \pm 0.12$ \\
+    Ours, $k = 4$ & $2.92 \pm 0.14$ & $1.94 \pm 0.31$ & $3.47 \pm 0.10$ & $2.38 \pm 0.32$ \\
+    \textbf{Ours, $k = 8$} & $\mathbf{2.68 \pm 0.04}$ & $\mathbf{1.88 \pm 0.06}$ & $\mathbf{3.07 \pm 0.11}$ & $\mathbf{2.04 \pm 0.26}$ \\
+    \midrule
+    Copy last frame & 2.67 & 4.74 & 11.12 & 11.46 \\
+    Probe floor (true latents) & 2.35 & 2.09 & 2.49 & 2.16 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{E4 Action-Chunk Encoder and Ablations A2--A4}
+Replacing DINO-WM's flat action projection with our two-layer transformer chunk encoder yielded a null result: at $k = 5$, the two curves overlap at every depth (0.142 vs.\ 0.143 at 5 steps; 0.315 vs.\ 0.316 at 40 steps; Figure~\ref{fig:depth}, right). To check whether embedding width (64-D vs.\ 10-D) masked an effect, ablation A2 swapped widths at $k = 5$ and tested 32-D and 128-D at $k = 8$; every variant stayed within seed variance (Table~\ref{tab:ablations}). Predicting latent residuals $\Delta z$ instead of $z_{t+k}$ (A3) hurt accuracy everywhere and did not stop Reach drift. Probing the full $8 \times 8$ grid instead of $4 \times 4$ pooled features lowered the true-latent floor slightly (1.99 vs.\ 2.37~cm) without changing any model ranking.
+
+\begin{table}[t]
+  \centering
+  \caption{Ablation summary at rollout depth 40 (latent MSE, $\pm$ s.d.\ over 3 seeds; A3 residual models use 1 seed).}
+  \label{tab:ablations}
+  \small
+  \begin{tabular}{@{}p{0.14\linewidth}p{0.29\linewidth}p{0.17\linewidth}p{0.17\linewidth}p{0.19\linewidth}@{}}
+    \toprule
+    \textbf{Ablation} & \textbf{Comparison} & \textbf{Default} & \textbf{Variant} & \textbf{Takeaway} \\
+    \midrule
+    A1 Equal span & $k=1/2/4/8$: 1-step vs.\ 16-step chained loss & 0.486 / 0.364 / 0.316 / 0.244 & 0.327 / 0.290 / 0.262 / 0.221 & Spread halves ($0.242 \to 0.106$); $k=8$ still wins \\
+    \midrule
+    A2 Width & Ours $k=5$: 64-d vs.\ 10-d \newline DINO-WM $k=5$: 10-d vs.\ 64-d \newline Ours $k=8$: 64-d vs.\ 32-d/128-d & $0.315 \pm 0.046$ \newline $0.316 \pm 0.058$ \newline $0.244 \pm 0.028$ & $0.275 \pm 0.008$ \newline $0.292 \pm 0.037$ \newline $0.253\pm.002$ / $0.249\pm.026$ & All differences within seed spread \\
+    \midrule
+    A3 Residual & $k=1$ / $k=8$ / DINO-WM $k=5$ & 0.486 / 0.244 / 0.316 & 1.158 / 0.353 / 0.518 & Worse everywhere \\
+    \midrule
+    A4 Actions & True vs.\ swapped rollout actions & \multicolumn{2}{p{0.34\linewidth}}{Error rises 5.0--7.4$\times$ (depth~8), 2.7--6.4$\times$ (depth~40)} & Models actively use their actions \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{E2: Closed-Loop Planning Success}
+Expert action replay succeeded on 26/30 pairs (87\%), confirming our resets and success check (Section~\ref{sec:errors} covers the other four). Random actions succeeded on 1/30 (3\%). Every learned model landed close to random: 3--13\% under latent MSE cost and 7--11\% under the strongest refit cost we later built (Table~\ref{tab:plan}, Figure~\ref{fig:planning}). From a 22.6~cm mean start distance, learned planners moved the cube 3--4~cm closer on average, versus 1.1~cm for random actions and 18.3~cm for expert replay. With the refit cost across 90 tries per stride (30 pairs $\times$ 3 seeds), successes were 10/90 ($k=1$), 7/90 ($k=2$), 6/90 ($k=4$), and 9/90 ($k=8$), all flat within Wilson intervals. \textbf{H2 is not supported}, and because planning stayed near chance, we left the stretch adaptive planner (E5 / H4) unrun.
+
+\begin{table}[t]
+  \centering
+  \caption{Closed-loop planning success at 40-step goals (successes / trials). Latent MSE ran with seed~0; original and refit probe costs ran across 3 seeds for $k \in \{1,2,4,8\}$ (90 trials each).}
+  \label{tab:plan}
+  \small
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    \textbf{Model} & \textbf{Latent MSE (seed 0)} & \textbf{Original probe cost} & \textbf{Refit probe cost (3 seeds)} \\
+    \midrule
+    Ours, $k = 1$ & 3 / 30 (10\%) & 7 / 90 (8\%)  & 10 / 90 (11\%) \\
+    Ours, $k = 2$ & 3 / 30 (10\%) & 9 / 90 (10\%) & 7 / 90 (8\%) \\
+    Ours, $k = 4$ & 3 / 30 (10\%) & 5 / 90 (6\%)  & 6 / 90 (7\%) \\
+    Ours, $k = 5$ & 1 / 30 (3\%)  & 2 / 30 (7\%)  & -- \\
+    Ours, $k = 8$ & 3 / 30 (10\%) & 9 / 90 (10\%) & 9 / 90 (10\%) \\
+    DINO-WM, $k = 5$ (base) & 4 / 30 (13\%) & 2 / 30 (7\%) & -- \\
+    \midrule
+    \multicolumn{4}{@{}l}{\footnotesize \textbf{References:} Random actions 1/30 (3\%); Expert replay 26/30 (87\%); Simulator as model + true cube distance 23/30 (77\%).} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Investigation and Iteration: Why Planning Fails}
+\label{sec:investigation}
+Our proposal committed to a clear branch: if open-loop probe error and closed-loop planning disagreed, we would stop tuning strides and diagnose what limits control. Seeing $k = 8$ halve prediction error while planning identically to $k = 1$ triggered that branch. Every step below was chosen directly from the preceding result (Table~\ref{tab:ladder}), making this a post-hoc diagnostic investigation.
+
+\begin{table}[t]
+  \centering
+  \caption{Sequential investigation ladder. Each diagnostic experiment was chosen directly from the outcome above it.}
+  \label{tab:ladder}
+  \small
+  \begin{tabular}{@{}p{0.23\linewidth}p{0.24\linewidth}p{0.22\linewidth}p{0.25\linewidth}@{}}
+    \toprule
+    \textbf{Question} & \textbf{Experiment} & \textbf{Observed Result} & \textbf{Conclusion / Action} \\
+    \midrule
+    1. Is our planner bug-free? & Audit preliminary planning logs & 3 implementation bugs (Sec.~6.1) & Fixed all 3, withdrew early numbers, added random \& replay controls \\
+    2. Does latent MSE reward moving the cube? & Offline Spearman $\rho$ on true latents (250 goals) & Cube $\rho=0.30$, arm $\rho=0.81$ & Cost strongly favors matching arm pose over cube position \\
+    3. Does a cube-focused cost fix planning? & Fit 3 candidate costs; keep best cube $\rho$; replan & Probe cost $\rho=0.57$; planning flat & Still ambiguous among planner, cost, and learned model \\
+    4. Can CEM solve the task at all? & Simulator as model + true cube distance & 23 / 30 (77\%) solved & Planner, budget ($100\times 10$), and horizon ($H=40$) are sufficient \\
+    5. Is it search budget or horizon? & $9\times$ CEM ($300\times 30$) for $k=8$; goals $d=16, 24$ & 2/30 \& 4/30; 7--17\% on near goals & More search and shorter horizons do not rescue learned models \\
+    6. Do learned costs work with perfect rollouts? & Simulator as model + our visual costs (10 pairs) & 2/10 each vs.\ 7/10 true cube dist. & \textbf{Bottleneck \#1:} visual cost fails even with perfect predictions \\
+    7. Was the probe fooled by expert correlations? & Collect 18k off-expert frames; refit linear \& MLP probes & Off-expert err $3.70 \to 1.82$~cm; oracle 4/10 (8/20) & Partly fixed: oracle doubles, still well behind true cube distance \\
+    8. Do learned models plan with the refit cost? & Replan $k=1,2,4,8$ (3 seeds $\times$ 30 pairs) & 32/360 vs.\ 30/360 previously & \textbf{Bottleneck \#2:} off-expert prediction accuracy now limits planning \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Step 1: Auditing Our Own Bugs First}
+Reading preliminary planning logs exposed three bugs before the full A100 runs: the planner compared 40-step predictions against goals only 25 steps away, scored unclipped CEM candidates while executing clipped actions, and accepted start/goal pairs closer than 8~cm. All six preliminary ``successes'' started 5.6--7.4~cm from the goal, where a small nudge landed inside the 4~cm radius. We fixed all three bugs, discarded those numbers, and made random-action and expert-replay baselines mandatory in every run.
+
+\subsection{Steps 2--3: Latent MSE Tracks the Arm, and a First Cube Cost Still Fails}
+To check what latent MSE actually rewards without involving any world model, we ranked frames within held-out episodes by latent MSE to 250 goal frames. That ranking correlated tightly with true end-effector distance (Spearman $\rho = 0.81$) and weakly with true cube distance ($\rho = 0.30$). Visually this makes sense: the robot arm covers far more image patches than a 5~cm cube, so CEM gets rewarded for matching the goal's arm pose whether or not it touched the cube. We fit three alternative costs on training data and pre-committed to planning with the highest held-out cube $\rho$: patch-weighted MSE ($\rho = 0.38$), squared distance between probe-decoded cube positions ($\rho = 0.57$, selected), and probe cube plus end-effector distance ($\rho = 0.47$). Almost doubling cube correlation left planning success unchanged (Table~\ref{tab:plan}), leaving three suspects: weak CEM search, an inadequate cost, or inaccurate world models.
+
+\subsection{Steps 4--5: Using the Simulator as the Model Rules Out the Planner}
+\label{sec:oracle}
+Keeping the exact same CEM loop, sample budget, pairs, and replanning cadence, we swapped out the learned world model for the simulator itself, rolling out candidate sequences inside environment copies and scoring them by true cube distance. This oracle-model planner solved \textbf{23 of 30 pairs (77\%)}, proving that our CEM solver, $100 \times 10$ budget, and 40-step horizon can solve pick-and-place. Two follow-up checks pointed the same way: increasing CEM search by $9\times$ ($300$ samples $\times$ $30$ iterations) left $k = 8$ at 4/30 (probe cost) and 2/30 (latent cost), and shortening goal offsets to 16 and 24 steps left learned models at 7--17\%. Even the simulator oracle scored lower on those closer goals (10/30 and 13/30), because shorter offsets also shrank episode step budgets and look-ahead.
+
+\subsection{Step 6: With Perfect Predictions, Our Costs Still Fail}
+Next, we kept the simulator as the dynamics model (eliminating prediction error entirely), rendered the state at depth~40, encoded it with DINOv2, and scored candidates with our learned visual costs. On the first 10 pairs, where true cube distance solved 7/10, both latent MSE and the original probe cost fell to \textbf{2/10}: five previously solved tasks flipped to failures and zero flipped the other way, and under latent MSE the cube never moved at all in 5/10 episodes. Even with a perfect world model, our visual costs could not steer CEM. That single experiment redirected the rest of the project.
+
+\subsection{Step 7: Breaking the Expert-Data Shortcut in the Probe}
+Why did a probe accurate to 2.37~cm on held-out frames fail inside CEM? Because it was fit exclusively on expert trajectories, where the cube rests on the table until the gripper picks it up, tying arm pose tightly to cube position. CEM candidates routinely move the arm without touching the cube, tricking an expert-trained probe into reporting cube motion that never occurred. To test this, we collected 18,000 off-expert frames from 3,000 training and 600 held-out expert states by running 8--40 steps of random, held-random, and noisy-expert actions (moving the cube $>2$~cm in 25--31\% of rollouts). We refit linear probes ($4 \times 4$ and $8 \times 8$ grids) and a small MLP ($8 \times 8$ grid) on expert plus off-expert data, pre-committing to the lowest held-out off-expert cube error.
+
+Table~\ref{tab:probe} confirms the shortcut: the original probe's cube error jumped from 2.37~cm on expert frames to 3.70~cm off-expert (3.72~cm when the arm was $>10$~cm from the cube). The refit $8 \times 8$ MLP cut off-expert error in half to \textbf{1.82~cm} and lifted rank correlation over planner-like candidates from 0.64 to 0.70. Plugged into the simulator-oracle planner, success doubled on the matched 10 pairs (\textbf{2/10 $\rightarrow$ 4/10} vs.\ 7/10 true distance) and reached \textbf{8/20 (40\%)} on a 20-pair set (vs.\ 15/20 true distance; every task solved by the refit cost was also solved by true distance). That is a clear improvement, though visual probing still lags exact simulator state.
+
+\begin{table}[t]
+  \centering
+  \caption{Offline probe evaluation on held-out frames (no world model, no planner). Rank correlation measures candidate ordering across 600 starts combining expert frames (0--32 steps) and off-expert rollouts against the 40-step goal.}
+  \label{tab:probe}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{Cost / Probe} & \textbf{Expert err (cm)} & \textbf{Off-expert err (cm)} & \textbf{Arm $>$ 10 cm (cm)} & \textbf{Cube rank $\rho$} \\
+    \midrule
+    Latent MSE & -- & -- & -- & 0.27 \\
+    Original linear probe (expert only) & 2.37 & 3.70 & 3.72 & 0.64 \\
+    Refit linear, $4 \times 4$ grid & 2.39 & 2.83 & 2.79 & 0.65 \\
+    Refit linear, $8 \times 8$ grid & 2.05 & 2.42 & 2.36 & 0.65 \\
+    \textbf{Refit MLP, $8 \times 8$ grid (kept)} & \textbf{1.54} & \textbf{1.82} & \textbf{1.77} & \textbf{0.70} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\linewidth]{fig_planning.png}
+  \caption{Planning success at 40-step goals with 95\% Wilson intervals. Blue bars use the simulator as a perfect dynamics model across different costs; orange bars show our learned models ($k \in \{1,2,4,8\}$, 3 seeds each) paired with the refit MLP cost; dotted line marks random-action chance (3\%).}
+  \label{fig:planning}
+\end{figure}
+
+\subsection{Step 8: Back to Learned Models, Where the Bottleneck Moves}
+Finally, we replanned with our learned models ($k \in \{1, 2, 4, 8\}$, 3 seeds $\times$ 30 pairs = 360 tries) using the stronger refit MLP cost and re-evaluated the original probe cost on the exact same seeds as a controlled baseline. Successes moved only from \textbf{30/360 to 32/360}; pair-by-pair gains and losses balanced out (21 wins vs.\ 19 losses), mean final cube distance shifted by less than 1~cm, and learned planners repeatedly solved only the same four or five easier pairs. Once the cost can drive 40\% success with perfect rollouts, the learned models themselves become the active limit. Even on expert actions, their 40-step cube error (3.5--6.5~cm) rivals the 4~cm success radius. Our leading hypothesis is the exact same distribution shift that broke the probe: trained solely on expert episodes, the predictors have never seen the exploratory action sequences CEM proposes and likely predict those confidently and wrongly. Testing that hypothesis directly is our first next step (Section~\ref{sec:future}).
+
+\section{Error and Failure Analysis}
+\label{sec:errors}
+Our failure-analysis script surfaced five smaller patterns across the saved rollouts and planning logs:
+\begin{itemize}
+  \item \textbf{Compounding instability across seeds:} All three $k = 1$ seeds start with identical single-step MSE (0.12, seed gap 0.00) and spread apart as calls accumulate, reaching a 0.14 MSE gap across seeds at depth~40, versus 0.05 for $k = 8$. Fine strides suffer higher variance as well as higher mean drift.
+  \item \textbf{Drift on stationary content:} During Reach, when the cube stays untouched, $k = 1$ and $k = 2$ accrue higher cube error than copying the starting frame, and every model degrades cube yaw relative to copy-last (Section~5.1). Moving from our preliminary run (120 episodes, 5k steps) to 250 episodes and 20k steps fixed most, but not all, of this drift.
+  \item \textbf{Small real signal on harder starts:} Across all goal distances, random actions solved 0/60 pairs starting $\ge 15$~cm from the goal (every random win started 8--15~cm away). Learned models with the refit cost solved 4--8 of 63 tries from $\ge 15$~cm, showing real, non-random planning signal, though far too weak for reliable manipulation.
+  \item \textbf{Reset ceiling effect:} Expert replay achieves 26/30 (87\%) rather than 30/30. Restoring a saved MuJoCo state reproduces rendered arm boundaries only approximately ($\sim$0.09 of a typical one-step latent change), and contact dynamics amplify small perturbations, placing a ceiling slightly below 100\%.
+  \item \textbf{Unfinished manual failure taxonomy:} Our proposal planned to hand-label every failed episode by stage (never reached, failed grasp, dropped, missed placement). We did not get to it. Progress numbers (3--4~cm cube movement out of 22.6~cm needed) suggest most failures happen before a stable grasp, though we have not confirmed this visually.
+\end{itemize}
+
+\section{Challenges and Mitigation}
+\begin{itemize}
+  \item \textbf{Compute constraints (M1 Pro $\rightarrow$ A100):} Lacking GPU access for most of the semester forced our first 18-model sweep ($\sim$20~h training, 3.9~h planning, 63~s/plan at $k = 1$) onto one 16~GB M1 Pro laptop, which dictated $8 \times 8$ pooled patches, 20k steps, a smaller CEM budget, and 10 initial planning pairs. Once NYU A100 access opened, we first confirmed cluster validation losses matched the laptop within 2--5\% before expanding planning to 30 pairs $\times$ 3 seeds.
+  \item \textbf{Silent MPS tensor corruption bug:} On PyTorch 2.7.1 / macOS~14, \texttt{F.avg\_pool2d} over the non-contiguous DINOv2 patch slice on Apple's MPS backend silently produced wrong latents ($\sim$3 MSE from CPU truth) without throwing an error. We caught it only because the \texttt{copy-last} baseline jumped to 0.93 MSE instead of 0.256. We added \texttt{.contiguous()}, re-encoded on CPU, and turned that check into an automated pre-flight guard (\texttt{check\_cache.py}) that halts runs before training starts.
+  \item \textbf{Memory and disk limits:} Open-loop evaluation at batch size 256 used 13~GB on $k = 1$ rollouts and crashed the laptop; dropping to batch 64 (identical outputs) with checkpoint resumption fixed it. Disk quotas capped collection at 250 episodes.
+  \item \textbf{Cluster GPU utilization policy:} NYU's HPC cancels jobs staying under 10\% GPU use for two hours. Because our CPU-bound simulator oracle uses 0\% GPU, three interactive sessions were canceled mid-run. Switching to batch scripts that run CPU simulator workers in the background alongside multi-seed GPU planning, while logging utilization every 30~s, brought final run GPU use to 96--98\%.
+  \item \textbf{Statistical power and rare contacts:} At 10 pairs, 95\% Wilson intervals span 28--45 percentage points, leaving 0/10 and 2/10 indistinguishable. Expanding to 30 pairs $\times$ 3 seeds (90 trials) tightened intervals, though 7\% and 11\% still overlap. Because of this, we claim no stride ordering in planning and treat rare contact-phase results (40 Grasp, 33 Place) as trends.
+\end{itemize}
+
+\section{What We Learned}
+\textbf{Stride is about error compounding and compute, not contact resolution.} Over 40-step rollouts in our setting, $k = 8$ gives half the latent error at $8\times$ fewer model calls without losing accuracy in grasp or place frames. Coarse models are \emph{not} better single-step predictors (their fresh error per call is higher); they simply accumulate error across five calls instead of forty. Equal-span chained training closes roughly half of $k = 1$'s deficit, confirming the mechanism.
+
+\textbf{What did not work.} Six reasonable attempts produced null or negative outcomes: default latent MSE cost, our initial expert-fit probe cost, $9\times$ more CEM search, closer goals ($d = 16, 24$), residual latent prediction (A3), and our transformer action-chunk encoder over DINO-WM's flat embedding (E4, confirmed width-invariant in A2).
+
+\textbf{Assumptions that proved wrong.} We assumed (1) fine strides were needed for contact transitions, (2) halving open-loop prediction error would visibly improve planning, (3) a probe accurate on held-out expert frames would stay accurate on frames visited by CEM, and (4) early planning failure meant the search budget was too small. Direct experiments overturned all four.
+
+\textbf{Most useful tool we built.} Plugging the simulator into the exact same CEM loop was cheap to implement and decisive: one experiment decoupled the planner, the cost, and the world model after weeks of guessing. We would build this oracle check first on any future model-based planning project.
+
+\textbf{Broader ML lesson.} Anything trained solely on expert demonstrations (whether a probe, a visual cost, or a world model) can rely on correlations inherent to expert trajectories (here, the cube moving with the arm) that break the moment a planner explores. Evaluating only on held-out expert data hides that failure mode completely.
+
+\section{Limitations and Future Directions}
+\label{sec:future}
+\textbf{Limitations.} We studied one task (single-cube pick-and-place) at pooled $8 \times 8$ patches (vs.\ DINO-WM's native $16 \times 16$) and 250 episodes. Fixing history length to one frame and omitting proprioception kept the stride comparison clean and purely visual, but withholding velocity and joint state likely makes planning harder. We tested strides up to $k = 8$ only. Planning results use 30 pairs (10--20 for simulator-rendered visual costs), leaving wide intervals; latent-cost planning used one seed. Probe costs use ground-truth cube labels at fit time (though planning sees only latents). Section~\ref{sec:investigation} was designed post hoc, state resets cap replay at 87\%, and our off-expert distribution-shift explanation for learned world models remains untested.
+
+\textbf{Prioritized next steps:}
+\begin{enumerate}
+  \item \textbf{Train world models on off-expert data:} Add random and noisy-action episodes, or aggregate CEM's own rollouts back into training DAgger-style~\cite{ross2011dagger}, then replan with the refit cost. This directly tests our primary explanation for why learned models still fail.
+  \item \textbf{Better off-expert costs:} Train costs end-to-end on off-expert data, add proprioception to the latent, or learn a value function as in TD-MPC~\cite{hansen2022tdmpc}, screening every new cost with the simulator-oracle planner before training a world model.
+  \item \textbf{Revisit stride once planning works:} Only after learned planners reliably clear chance can H2 (coarse stride for far goals) and H4 (phase-adaptive stride switching) be tested fairly.
+  \item \textbf{Scale up:} Verify stride and contact-phase trends with native $16 \times 16$ DINOv2 patches, the full OGBench dataset, full $300 \times 30$ CEM budgets, and more evaluation pairs.
+  \item \textbf{Longer and hierarchical strides:} Test strides above $k = 8$ and hierarchical planning where a coarse predictor proposes waypoints and a fine model plans between them~\cite{lecun2022path}.
+\end{enumerate}
+
+\begin{thebibliography}{21}
+\small
+\bibitem{assran2023ijepa} M.~Assran, Q.~Duval, I.~Misra, P.~Bojanowski, P.~Vincent, M.~Rabbat, Y.~LeCun, and N.~Ballas. Self-supervised learning from images with a joint-embedding predictive architecture. In \emph{Proc.\ IEEE/CVF Conf.\ Computer Vision and Pattern Recognition (CVPR)}, pp.~15619--15629, 2023.
+\bibitem{maes2026lewm} L.~Maes, Q.~Le Lidec, D.~Scieur, Y.~LeCun, and R.~Balestriero. LeWorldModel: Stable end-to-end joint-embedding predictive architecture from pixels. \emph{arXiv preprint arXiv:2603.19312}, 2026.
+\bibitem{zhou2025dinowm} G.~Zhou, H.~Pan, Y.~LeCun, and L.~Pinto. DINO-WM: World models on pre-trained visual features enable zero-shot planning. In \emph{Proc.\ 42nd Int.\ Conf.\ Machine Learning (ICML)}, PMLR vol.~267, pp.~79115--79135, 2025.
+\bibitem{maes2026swm} L.~Maes, Q.~Le Lidec, L.~Facury, N.~Massaudi, A.~Chaurasia, F.~Capuano, R.~Gao, T.~Gillin, D.~Haramati, D.~Scieur, Y.~LeCun, and R.~Balestriero. stable-worldmodel: A platform for reproducible world modeling research and evaluation. \emph{arXiv preprint arXiv:2605.21800}, 2026.
+\bibitem{park2025ogbench} S.~Park, K.~Frans, B.~Eysenbach, and S.~Levine. OGBench: Benchmarking offline goal-conditioned RL. In \emph{Proc.\ Int.\ Conf.\ Learning Representations (ICLR)}, 2025.
+\bibitem{lecun2022path} Y.~LeCun. A path towards autonomous machine intelligence. \emph{OpenReview preprint}, version 0.9.2, 2022.
+\bibitem{ha2018world} D.~Ha and J.~Schmidhuber. World models. \emph{arXiv preprint arXiv:1803.10122}, 2018.
+\bibitem{hafner2019planet} D.~Hafner, T.~Lillicrap, I.~Fischer, R.~Villegas, D.~Ha, H.~Lee, and J.~Davidson. Learning latent dynamics for planning from pixels. In \emph{Proc.\ 36th Int.\ Conf.\ Machine Learning (ICML)}, PMLR vol.~97, pp.~2555--2565, 2019.
+\bibitem{hansen2022tdmpc} N.~Hansen, X.~Wang, and H.~Su. Temporal difference learning for model predictive control. In \emph{Proc.\ 39th Int.\ Conf.\ Machine Learning (ICML)}, PMLR vol.~162, pp.~8387--8406, 2022.
+\bibitem{oquab2024dinov2} M.~Oquab, T.~Darcet, T.~Moutakanni, et al. DINOv2: Learning robust visual features without supervision. \emph{Transactions on Machine Learning Research (TMLR)}, 2024.
+\bibitem{rubinstein1999cem} R.~Y.~Rubinstein. The cross-entropy method for combinatorial and continuous optimization. \emph{Methodology and Computing in Applied Probability}, 1(2):127--190, 1999.
+\bibitem{talvitie2014model} E.~Talvitie. Model regularization for stable sample rollouts. In \emph{Proc.\ 30th Conf.\ Uncertainty in Artificial Intelligence (UAI)}, pp.~780--789, 2014.
+\bibitem{venkatraman2015improving} A.~Venkatraman, M.~Hebert, and J.~A.~Bagnell. Improving multi-step prediction of learned time series models. In \emph{Proc.\ 29th AAAI Conf.\ Artificial Intelligence}, pp.~3024--3030, 2015.
+\bibitem{asadi2019combating} K.~Asadi, D.~Misra, S.~Kim, and M.~L.~Littman. Combating the compounding-error problem with a multi-step model. \emph{arXiv preprint arXiv:1905.13320}, 2019.
+\bibitem{lambert2021learning} N.~O.~Lambert, A.~Wilcox, H.~Zhang, K.~S.~J.~Pister, and R.~Calandra. Learning accurate long-term dynamics for model-based reinforcement learning. In \emph{Proc.\ 60th IEEE Conf.\ Decision and Control (CDC)}, pp.~2880--2887, 2021.
+\bibitem{sutton1999between} R.~S.~Sutton, D.~Precup, and S.~Singh. Between MDPs and semi-MDPs: A framework for temporal abstraction in reinforcement learning. \emph{Artificial Intelligence}, 112(1--2):181--211, 1999.
+\bibitem{zhao2023act} T.~Z.~Zhao, V.~Kumar, S.~Levine, and C.~Finn. Learning fine-grained bimanual manipulation with low-cost hardware. In \emph{Proc.\ Robotics: Science and Systems (RSS)}, 2023.
+\bibitem{lambert2020objective} N.~Lambert, B.~Amos, O.~Yadan, and R.~Calandra. Objective mismatch in model-based reinforcement learning. In \emph{Proc.\ 2nd Conf.\ Learning for Dynamics and Control (L4DC)}, PMLR vol.~120, pp.~761--770, 2020.
+\bibitem{wilson1927probable} E.~B.~Wilson. Probable inference, the law of succession, and statistical inference. \emph{Journal of the American Statistical Association}, 22(158):209--212, 1927.
+\bibitem{ross2011dagger} S.~Ross, G.~J.~Gordon, and J.~A.~Bagnell. A reduction of imitation learning and structured prediction to no-regret online learning. In \emph{Proc.\ 14th Int.\ Conf.\ Artificial Intelligence and Statistics (AISTATS)}, PMLR vol.~15, pp.~627--635, 2011.
+\bibitem{alain2017understanding} G.~Alain and Y.~Bengio. Understanding intermediate layers using linear classifier probes. In \emph{Proc.\ Int.\ Conf.\ Learning Representations (ICLR) Workshop Track}, 2017.
+\end{thebibliography}
+
+\end{document}

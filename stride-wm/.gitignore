@@ -12,11 +12,6 @@ __pycache__/
 
 # Datasets and caches (regenerate locally; too large for git)
 data/
-data_probe50/*
-!data_probe50/cache/
-data_probe50/cache/*
-!data_probe50/cache/encoder.json
-!data_probe50/cache/phase_thresholds.json
 
 # Training runs / checkpoints
 runs/
@@ -33,3 +28,8 @@ logs/
 !results_mac/checkpoints/*.pt
 !results_mac/cache/*.pt
 !results_mac/cache/*.npz
+
+# Local presentation and recording drafts (keep off GitHub)
+report/video_script*
+report/presentation_*
+report/fig_planning_learned.png
