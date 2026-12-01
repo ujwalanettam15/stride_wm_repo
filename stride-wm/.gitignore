@@ -12,9 +12,12 @@ __pycache__/
 
 # Datasets and caches (regenerate locally; too large for git)
 data/
+data_quick/
 
 # Training runs / checkpoints
 runs/
+runs_repro/
+runs_quick/
 runs_probe50/
 logs/
 

@@ -546,7 +546,7 @@ Seconds per step × 20,000 ≈ time per model; the grid is 18 models. Then `bash
 | E3 cost per plan | **done** | scales as H/k as designed: 400 calls / 2.03 s (k=1) down to 50 calls / 0.26 s (k=8) at d=40 on A100 |
 | Ablations A1–A4 + cost investigation | **done** | equal-span chained training (A1, 3 seeds), width swap (A2, 3 seeds), residual prediction (A3), action swap + 8×8 probe (A4), cost check, simulator oracle, off-expert probe refit |
 | E5 adaptive stride (stretch) | not run | pre-registered rule required H2 and H3 to hold first; neither did |
-| Full 16×16 scale-up | optional / future work | scripts ready (`run_a100.sh` optional stages); see Section 11 of `report/final_report.pdf` |
+| Full 16×16 scale-up | optional / future work | scripts ready (`run_a100.sh` optional stages); see Section 10 of `report/final_report.pdf` |
 
 ## Failure and error analysis (from the existing prelim / pilot outputs)
 
