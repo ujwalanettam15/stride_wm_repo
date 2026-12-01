@@ -9,9 +9,9 @@ Full report: [`stride-wm/report/final_report.pdf`](stride-wm/report/final_report
 
 - macOS (Apple Silicon or Intel) or Linux
 - Python **3.11 or 3.12** (avoid 3.13; `labmaze` has no 3.13 wheel)
-- ~12 GB free disk space for full episodes, DINOv2 latent cache, and checkpoints
+- Around 12 GB free disk space for full episodes, DINOv2 latent cache, and checkpoints
 - A CUDA GPU (e.g., A100) is recommended for the full 3-seed run; Apple MPS and CPU are also supported
-- Network access on first run to install packages and download `facebook/dinov2-small` (~90 MB)
+- Network access on first run to install packages and download `facebook/dinov2-small` (about 90 MB)
 
 ---
 
@@ -62,9 +62,9 @@ DRY_RUN=1 bash reproduce.sh
 
 With fixed seeds (allowing minor GPU nondeterminism), `results_repro/summary.md`, `compounding.md`, and `cost_rand_check.md` should match our committed A100 outputs in [`stride-wm/results_a100_3/`](stride-wm/results_a100_3/):
 
-- **Open-loop error at 40 steps (3 seeds):** latent MSE drops from ~`0.49` (`k = 1`) to ~`0.24` (`k = 8`); probe-decoded cube error drops from ~`6.5 cm` to ~`3.5 cm` (probe floor `2.37 cm`). Our `k = 5` chunk encoder overlaps DINO-WM `k = 5` (~`0.32` MSE).
-- **Error compounding (A1):** fresh single-call error rises slightly (`~0.12 -> ~0.15`), carried-in share drops from ~`76%` (`k = 1`) to ~`37%` (`k = 8`), and 16-step chained training halves the cross-stride spread while `k = 8` stays best (~`0.22`).
-- **Contact phases (depth 8):** `k = 8` beats `k = 1` in both Grasp (~`1.9` vs. `2.7 cm`) and Place (~`2.0` vs. `3.1 cm`).
-- **Closed-loop planning (d = 40):** expert replay ~`87%`, random actions ~`3%`, simulator oracle + true cube distance ~`77%` (`23/30`), simulator oracle + original visual costs ~`20%` (`2/10`), simulator oracle + refit 8x8 MLP probe ~`40%` (`8/20`), and all learned strides ~`7-11%`.
+- **Open-loop error at 40 steps (3 seeds):** latent MSE drops from about 0.49 (`k = 1`) to 0.24 (`k = 8`), and probe-decoded cube error drops from about 6.5 cm to 3.5 cm (probe floor: 2.37 cm). Our `k = 5` chunk encoder matches DINO-WM `k = 5` at about 0.32 MSE.
+- **Error compounding (A1):** fresh single-call error rises slightly (0.12 to 0.15), carried-in error share drops from about 76% (`k = 1`) to 37% (`k = 8`), and 16-step chained training halves the cross-stride spread while `k = 8` stays best (about 0.22 MSE).
+- **Contact phases (depth 8):** `k = 8` beats `k = 1` in both Grasp (about 1.9 vs. 2.7 cm) and Place (about 2.0 vs. 3.1 cm).
+- **Closed-loop planning (d = 40):** expert replay around 87%, random actions around 3%, simulator oracle with true cube distance around 77% (23/30), simulator oracle with original visual costs around 20% (2/10), simulator oracle with the refit 8x8 MLP probe around 40% (8/20), and all learned strides around 7 to 11%.
 
 For full cluster logs, Slurm submission scripts (`run_a100*.sh`), and engineering notes, see [`stride-wm/README.md`](stride-wm/README.md).
